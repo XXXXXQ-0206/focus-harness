@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use fs4::fs_std::FileExt;
+use fs4::{FileExt, TryLockError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -87,8 +87,10 @@ pub(crate) fn acquire_lock_file(path: &Path, timeout: Duration) -> io::Result<Re
         .open(path)?;
     let started = Instant::now();
     loop {
-        if file.try_lock_exclusive()? {
-            return Ok(RecordLock { _file: file });
+        match FileExt::try_lock(&file) {
+            Ok(()) => return Ok(RecordLock { _file: file }),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(error)) => return Err(error),
         }
         if started.elapsed() >= timeout {
             return Err(io::Error::new(
