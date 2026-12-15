@@ -46,8 +46,8 @@ Regenerate and run the technical gate with:
 cargo run --locked --offline -p focus-release-compliance -- --mode technical --workspace . --inventory THIRD_PARTY_LICENSES.json
 ```
 
-The current workspace snapshot contains 314 registry packages: 18 direct and
-296 transitive. The resulting inventory has `metadata_issues=0`,
+The current workspace snapshot contains 320 registry packages, including
+18 direct and 302 transitive dependencies. The resulting inventory has `metadata_issues=0`,
 `rider_packages=0`, and `review_required=false`; both technical and production
 dependency gates pass.
 
@@ -56,25 +56,29 @@ cargo run --locked --offline -p focus-release-compliance -- --mode production --
 # exits 0 when metadata is complete and no Rider package remains
 ```
 
-Selected direct dependency metadata in this snapshot is:
+Direct dependencies are listed by the exact version resolved for the local
+crates. Registry paths in the inventory use `<CARGO_HOME>` for the local Cargo directory.
 
 | Package | Version | License metadata |
 | --- | --- | --- |
 | `async-trait` | 0.1.92 | MIT OR Apache-2.0 |
 | `command-group` | 5.0.1 | Apache-2.0 OR MIT |
 | `crossterm` | 0.29.0 | MIT |
-| `fs4` | 0.13.1 | MIT OR Apache-2.0 |
+| `crossterm_winapi` | 0.9.1 | MIT |
+| `fs4` | 1.1.1 | MIT OR Apache-2.0 |
 | `futures` | 0.3.33 | MIT OR Apache-2.0 |
-| `reqwest` | 0.13.4 | MIT OR Apache-2.0 |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_json` | 1.0.151 | MIT OR Apache-2.0 |
-| `thiserror` | 2.0.20 | MIT OR Apache-2.0 |
-| `tokio` | 1.53.1 | MIT |
-| `unicode-segmentation` | 1.13.3 | MIT OR Apache-2.0 |
-| `unicode-width` | 0.2.2 | MIT OR Apache-2.0 |
-| `uuid` | 1.24.0 | Apache-2.0 OR MIT |
-| `pulldown-cmark` | 0.13.4 | MIT |
+| `pulldown-cmark` | 0.13.6 | MIT |
 | `ratatui` | 0.30.2 | MIT |
+| `reqwest` | 0.13.5 | MIT OR Apache-2.0 |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 |
+| `thiserror` | 2.0.21 | MIT OR Apache-2.0 |
+| `tokio` | 1.54.1 | MIT |
+| `unicode-segmentation` | 1.14.0 | MIT OR Apache-2.0 |
+| `unicode-width` | 0.2.3 | MIT OR Apache-2.0 |
+| `uuid` | 1.29.3 | Apache-2.0 OR MIT |
+| `webpki-root-certs` | 1.0.12 | CDLA-Permissive-2.0 |
 
 ## command-group 5.0.1
 

@@ -88,12 +88,13 @@ impl Config {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct LockPackage {
     name: String,
     version: String,
     source: Option<String>,
     checksum: Option<String>,
+    dependencies: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -323,23 +324,32 @@ fn parse_quoted(line: &str, key: &str) -> Option<String> {
 fn parse_lock(content: &str) -> Result<Vec<LockPackage>, String> {
     let mut packages = Vec::new();
     let mut current: Option<LockPackage> = None;
+    let mut in_dependencies = false;
     for line in content.lines().map(str::trim) {
         if line == "[[package]]" {
+            in_dependencies = false;
             if let Some(package) = current.take() {
                 packages.push(package);
             }
-            current = Some(LockPackage {
-                name: String::new(),
-                version: String::new(),
-                source: None,
-                checksum: None,
-            });
+            current = Some(LockPackage::default());
             continue;
         }
         let Some(package) = current.as_mut() else {
             continue;
         };
-        if let Some(value) = parse_quoted(line, "name") {
+        if line == "dependencies = [" {
+            in_dependencies = true;
+        } else if in_dependencies {
+            if line == "]" {
+                in_dependencies = false;
+            } else if let Some(id) = line
+                .trim_end_matches(',')
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+            {
+                package.dependencies.push(id.to_owned());
+            }
+        } else if let Some(value) = parse_quoted(line, "name") {
             package.name = value;
         } else if let Some(value) = parse_quoted(line, "version") {
             package.version = value;
@@ -387,16 +397,19 @@ fn parse_manifest_license(content: &str) -> ManifestLicense {
     metadata
 }
 
+fn cargo_home() -> Option<PathBuf> {
+    env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| {
+        env::var_os("USERPROFILE")
+            .or_else(|| env::var_os("HOME"))
+            .map(|home| PathBuf::from(home).join(".cargo"))
+    })
+}
+
 fn registry_roots(override_root: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     if let Some(root) = override_root {
         return Ok(vec![root.to_path_buf()]);
     }
-    let cargo_home = env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| {
-        env::var_os("USERPROFILE")
-            .or_else(|| env::var_os("HOME"))
-            .map(|home| PathBuf::from(home).join(".cargo"))
-    });
-    let source_root = cargo_home
+    let source_root = cargo_home()
         .ok_or_else(|| "CARGO_HOME and user home are unavailable".to_owned())?
         .join("registry")
         .join("src");
@@ -416,56 +429,6 @@ fn registry_roots(override_root: Option<&Path>) -> Result<Vec<PathBuf>, String> 
     Ok(roots)
 }
 
-fn collect_direct_names(workspace: &Path) -> Result<BTreeSet<String>, String> {
-    let mut manifests = vec![workspace.join("Cargo.toml")];
-    let crates = workspace.join("crates");
-    if crates.is_dir() {
-        for entry in fs::read_dir(&crates)
-            .map_err(|error| format!("failed to read {}: {error}", crates.display()))?
-        {
-            let path = entry
-                .map_err(|error| error.to_string())?
-                .path()
-                .join("Cargo.toml");
-            if path.is_file() {
-                manifests.push(path);
-            }
-        }
-    }
-    let mut names = BTreeSet::new();
-    for manifest in manifests {
-        let content = fs::read_to_string(&manifest)
-            .map_err(|error| format!("failed to read {}: {error}", manifest.display()))?;
-        let mut dependency_section = false;
-        for line in content.lines().map(str::trim) {
-            if line.starts_with('[') {
-                dependency_section = line.contains("dependencies");
-                continue;
-            }
-            if !dependency_section || line.starts_with('#') {
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            let key = key.trim();
-            if !key.is_empty()
-                && key
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || "_-".contains(character))
-            {
-                names.insert(key.to_owned());
-                if let Some(package_position) = value.find("package")
-                    && let Some(package) = parse_quoted(&value[package_position..], "package")
-                {
-                    names.insert(package);
-                }
-            }
-        }
-    }
-    Ok(names)
-}
-
 fn locate_registry_package(roots: &[PathBuf], package: &LockPackage) -> Option<PathBuf> {
     let directory = format!("{}-{}", package.name, package.version);
     roots
@@ -474,17 +437,26 @@ fn locate_registry_package(roots: &[PathBuf], package: &LockPackage) -> Option<P
         .find(|path| path.is_dir())
 }
 
-fn inspect_packages(
-    lock_packages: Vec<LockPackage>,
-    direct_names: &BTreeSet<String>,
-    roots: &[PathBuf],
-) -> Vec<PackageRecord> {
+fn inspect_packages(lock_packages: Vec<LockPackage>, roots: &[PathBuf]) -> Vec<PackageRecord> {
+    // Cargo qualifies a dependency with its version and source only when
+    // needed to distinguish it from other packages with the same name.
+    let direct_ids = lock_packages
+        .iter()
+        .filter(|package| package.source.is_none())
+        .flat_map(|package| package.dependencies.iter().cloned())
+        .collect::<BTreeSet<_>>();
     let mut records = Vec::new();
     for package in lock_packages
         .into_iter()
         .filter(|package| package.source.is_some())
     {
-        let direct = direct_names.contains(&package.name);
+        let versioned = format!("{} {}", package.name, package.version);
+        let direct = direct_ids.contains(&package.name)
+            || direct_ids.contains(&versioned)
+            || package
+                .source
+                .as_ref()
+                .is_some_and(|source| direct_ids.contains(&format!("{versioned} ({source})")));
         let cache_entry = format!("{}-{}", package.name, package.version);
         let Some(directory) = locate_registry_package(roots, &package) else {
             records.push(PackageRecord::from_lock(
@@ -596,6 +568,15 @@ fn inspect_packages(
 }
 
 fn inventory_json(audit: &Audit) -> String {
+    let registry =
+        cargo_home().map(|home| format!("`{}", home.join("registry").join("src").display()));
+    let portable = format!(
+        "`{}",
+        Path::new("<CARGO_HOME>")
+            .join("registry")
+            .join("src")
+            .display()
+    );
     let direct = audit
         .packages
         .iter()
@@ -612,6 +593,10 @@ fn inventory_json(audit: &Audit) -> String {
                 }
                 LicenseMetadata::Missing(reason) => (None, None, None, Some(reason.as_str())),
             };
+            let mut evidence = package_evidence(package);
+            if let Some(prefix) = &registry {
+                evidence = evidence.replace(prefix, &portable);
+            }
             json!({
                 "name": package.name,
                 "version": package.version,
@@ -623,7 +608,7 @@ fn inventory_json(audit: &Audit) -> String {
                 "license_heading": heading,
                 "rider": package.rider,
                 "issue": issue,
-                "evidence": package_evidence(package),
+                "evidence": evidence,
                 "blocking_reasons": package_blocking_reasons(package),
             })
         })
@@ -651,9 +636,8 @@ fn run(config: &Config) -> Result<Audit, String> {
     let lock_content = fs::read_to_string(&lock_path)
         .map_err(|error| format!("failed to read {}: {error}", lock_path.display()))?;
     let packages = parse_lock(&lock_content)?;
-    let direct_names = collect_direct_names(&config.workspace)?;
     let roots = registry_roots(config.registry_root.as_deref())?;
-    let records = inspect_packages(packages, &direct_names, &roots);
+    let records = inspect_packages(packages, &roots);
     let audit = audit_packages(&records);
     validate_kernel_dependency_boundary(&audit)?;
 
@@ -837,6 +821,63 @@ checksum = "abc"
     }
 
     #[test]
+    fn direct_dependencies_follow_resolved_workspace_versions() {
+        let packages = parse_lock(
+            r#"
+version = 4
+[[package]]
+name = "app"
+version = "1.0.0"
+dependencies = [
+ "alpha",
+ "beta 2.0.0",
+ "gamma 1.0.0 (registry+https://one.invalid/index)",
+]
+[[package]]
+name = "alpha"
+version = "1.0.0"
+source = "registry+https://example.invalid/index"
+dependencies = [
+ "beta 1.0.0",
+]
+[[package]]
+name = "beta"
+version = "1.0.0"
+source = "registry+https://example.invalid/index"
+[[package]]
+name = "beta"
+version = "2.0.0"
+source = "registry+https://example.invalid/index"
+[[package]]
+name = "gamma"
+version = "1.0.0"
+source = "registry+https://one.invalid/index"
+[[package]]
+name = "gamma"
+version = "1.0.0"
+source = "registry+https://two.invalid/index"
+"#,
+        )
+        .unwrap();
+        let records = inspect_packages(packages, &[]);
+        let direct = records.iter().map(|p| p.direct).collect::<Vec<_>>();
+        assert_eq!(direct, [true, false, true, true, false]);
+    }
+
+    #[test]
+    fn inventory_uses_a_portable_cargo_home() {
+        let home = cargo_home().unwrap();
+        let mut package = PackageRecord::licensed("demo", "1.0.0", "MIT");
+        let path = home.join("registry").join("src").join("demo-1.0.0");
+        package.evidence = format!("registry manifest `{}`", path.display());
+        let json = inventory_json(&audit_packages(&[package]));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let evidence = value["packages"][0]["evidence"].as_str().unwrap();
+        assert!(evidence.contains("<CARGO_HOME>"));
+        assert!(!evidence.contains(path.to_str().unwrap()));
+    }
+
+    #[test]
     fn package_record_retains_lock_provenance() {
         let record = PackageRecord::from_lock(
             LockPackage {
@@ -844,6 +885,7 @@ checksum = "abc"
                 version: "1.2.3".into(),
                 source: Some("registry+https://example.invalid/index".into()),
                 checksum: Some("abc".into()),
+                dependencies: Vec::new(),
             },
             true,
             LicenseMetadata::Missing("registry source is not cached".into()),
